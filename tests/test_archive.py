@@ -258,6 +258,13 @@ def test_large_segments_are_split_by_size_and_index_files_are_removed(tmp_path):
     assert not list(tmp_path.glob(".index-*"))
 
 
+def test_live_records_can_be_compared_without_writing_an_archive(tmp_path):
+    repository, brain = Repository(tmp_path), make_brain()
+    report = repository.verify(write(repository, brain))["streams"]
+    for name, (kind, rows) in as_streams(brain).items():
+        assert repository.digest(kind, reversed(list(rows()))) == report[name]
+
+
 def test_unpack_enforces_size_limits(tmp_path):
     repository = Repository(tmp_path / "source")
     snapshot = write(repository, make_brain())
@@ -265,6 +272,15 @@ def test_unpack_enforces_size_limits(tmp_path):
     for limit in ("max_bytes", "max_member_bytes"):
         with pytest.raises(ArchiveError, match="size limit"):
             Repository(tmp_path / limit).unpack(tmp_path / "one.brain", **{limit: 100})
+
+
+def test_a_truncated_file_is_reported_as_damaged(tmp_path):
+    repository = Repository(tmp_path / "source")
+    repository.pack(write(repository, make_brain()), tmp_path / "one.brain")
+    content = (tmp_path / "one.brain").read_bytes()
+    (tmp_path / "cut.brain").write_bytes(content[: len(content) // 2])
+    with pytest.raises(ArchiveError, match="damaged"):
+        Repository(tmp_path / "target").unpack(tmp_path / "cut.brain")
 
 
 def test_corruption_is_detected(tmp_path):

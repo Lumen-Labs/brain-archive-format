@@ -187,6 +187,15 @@ class Repository:
                 "segments": segments,
             }
 
+    def digest(self, kind, records):
+        with self._open_index() as index:
+            live = index.table()
+            for record in records:
+                row = normalize(kind, record)
+                if not live.add(row["id"], row["digest"]):
+                    raise ArchiveError(f"duplicate id: {row['id']}")
+            return {"count": live.count(), "digest": stream_digest(live.digests())}
+
     def write_brain(
         self,
         streams,
@@ -223,9 +232,9 @@ class Repository:
                 "parent": parent,
                 "source": source,
                 "brain": brain,
-                "consistency": consistency,
+                "consistency": consistency() if callable(consistency) else consistency,
                 "spaces": list(spaces),
-                "excluded": list(excluded() if callable(excluded) else excluded),
+                "excluded": list(excluded),
                 "streams": written,
             }
         )
@@ -333,6 +342,12 @@ class Repository:
                     archive.addfile(info, stream)
 
     def unpack(self, source, max_bytes=2**40, max_member_bytes=2**29):
+        try:
+            return self._unpack(source, max_bytes, max_member_bytes)
+        except (tarfile.TarError, EOFError) as error:
+            raise ArchiveError(f"damaged archive file: {error}") from error
+
+    def _unpack(self, source, max_bytes, max_member_bytes):
         total, root = 0, None
         with tarfile.open(source, "r:") as archive:
             for member in archive:
