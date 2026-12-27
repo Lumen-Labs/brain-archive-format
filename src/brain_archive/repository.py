@@ -1,14 +1,17 @@
+import hashlib
 import json
 import os
 import re
 import tarfile
 import tempfile
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 import jsonschema
 
 from .canonical import canonical_bytes, sha256_hex
+from .index import open_index
 from .segments import (
     ArchiveError,
     normalize,
@@ -16,6 +19,7 @@ from .segments import (
     read_segment,
     read_tombstones,
     record_digest,
+    row_size,
     stream_digest,
     to_record,
     write_segment,
@@ -23,9 +27,16 @@ from .segments import (
 )
 
 FORMAT = "brain-archive"
-VERSION = "0.1"
+VERSION = "0.2"
+BLOCK = 1024 * 1024
 MEMBER = re.compile(r"(objects/[0-9a-f]{2}/[0-9a-f]{64}|snapshots/[0-9a-f]{64}\.json)")
 SCHEMA = json.loads((Path(__file__).parent / "manifest.schema.json").read_text())
+
+
+def _batches(items, size):
+    items = iter(items)
+    while batch := list(islice(items, size)):
+        yield batch
 
 
 class Repository:
@@ -37,20 +48,29 @@ class Repository:
             raise ArchiveError("invalid object digest")
         return self.root / "objects" / digest[:2] / digest
 
-    def _publish(self, path, data):
-        if path.exists():
-            return
+    def _publish(self, path, blocks, expected):
         path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=path.parent)
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        try:
+            hasher = hashlib.sha256()
+            with os.fdopen(handle, "wb") as stream:
+                for block in blocks:
+                    hasher.update(block)
+                    stream.write(block)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if hasher.hexdigest() != expected:
+                raise ArchiveError(f"corrupt file: {path.name}")
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
 
     def put_object(self, data):
         digest = sha256_hex(data)
-        self._publish(self._object_path(digest), data)
+        path = self._object_path(digest)
+        if not path.exists():
+            self._publish(path, [data], digest)
         return digest
 
     def get_object(self, digest):
@@ -75,12 +95,13 @@ class Repository:
         if sha256_hex(data) != snapshot_id:
             raise ArchiveError(f"corrupt manifest {snapshot_id}")
         manifest = json.loads(data)
-        jsonschema.validate(manifest, SCHEMA)
-        if manifest["kind"] == "brain":
-            self._check_streams(manifest)
+        self._check(manifest)
         return manifest
 
-    def _check_streams(self, manifest):
+    def _check(self, manifest):
+        jsonschema.validate(manifest, SCHEMA)
+        if manifest["kind"] != "brain":
+            return
         names = [stream["name"] for stream in manifest["streams"]]
         spaces = [space["stream"] for space in manifest["spaces"]]
         vectors = [s["name"] for s in manifest["streams"] if s["kind"] == "vectors"]
@@ -90,79 +111,81 @@ class Repository:
             raise ArchiveError("each vector stream needs exactly one space")
 
     def _commit(self, manifest):
-        jsonschema.validate(manifest, SCHEMA)
-        if manifest["kind"] == "brain":
-            self._check_streams(manifest)
+        self._check(manifest)
         data = canonical_bytes(manifest)
         snapshot_id = sha256_hex(data)
-        self._publish(self.root / "snapshots" / f"{snapshot_id}.json", data)
+        path = self.root / "snapshots" / f"{snapshot_id}.json"
+        if not path.exists():
+            self._publish(path, [data], snapshot_id)
         return snapshot_id
 
-    def _winners(self, segments):
-        winners, digests = {}, {}
+    def _open_index(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        return open_index(self.root)
+
+    def _winners(self, index, segments):
+        winners = index.table()
         for position, segment in enumerate(segments):
             data = self.get_object(segment["object"])
             if segment["op"] == "delete":
-                for key in read_tombstones(data):
-                    winners.pop(key, None)
-                    digests.pop(key, None)
-                continue
-            for key, digest in read_index(data).items():
-                winners[key] = position
-                digests[key] = digest
-        return winners, digests
+                winners.remove(read_tombstones(data))
+            else:
+                winners.put(read_index(data), position)
+        return winners
 
-    def _segment(self, op, data, rows):
-        return {"op": op, "object": self.put_object(data), "bytes": len(data), "rows": rows}
-
-    def _write_rows(self, kind, rows, segment_rows):
-        segments, buffer = [], []
-        for row in rows:
-            buffer.append(row)
-            if len(buffer) >= segment_rows:
-                segments.append(self._segment("put", write_segment(kind, buffer), len(buffer)))
-                buffer = []
-        if buffer:
-            segments.append(self._segment("put", write_segment(kind, buffer), len(buffer)))
-        return segments
-
-    def _write_stream(self, name, kind, source, previous, segment_rows, max_delta, max_segments):
-        base = previous["segments"] if previous else []
-        _, known = self._winners(base)
-        live = {}
-
-        def changed():
-            for record in source():
-                row = normalize(kind, record)
-                if row["id"] in live:
-                    raise ArchiveError(f"duplicate id in {name}: {row['id']}")
-                live[row["id"]] = row["digest"]
-                if known.get(row["id"]) != row["digest"]:
-                    yield row
-
-        segments = [*base, *self._write_rows(kind, changed(), segment_rows)]
-        if removed := [key for key in known if key not in live]:
-            segments.append(self._segment("delete", write_tombstones(removed), len(removed)))
-        stored = sum(segment["rows"] for segment in segments)
-        if base and (stored > len(live) * (1 + max_delta) or len(segments) > max_segments):
-            merged = self._merged(kind, segments)
-            segments = self._write_rows(kind, merged, segment_rows)
-        return {
-            "name": name,
-            "kind": kind,
-            "count": len(live),
-            "digest": stream_digest(live),
-            "segments": segments,
-        }
-
-    def _merged(self, kind, segments):
-        winners, _ = self._winners(segments)
+    def _merged(self, kind, segments, winners):
         for position, segment in enumerate(segments):
             if segment["op"] == "delete":
                 continue
             for row in read_segment(kind, self.get_object(segment["object"])):
-                if winners.get(row["id"]) == position:
+                found = winners.get(row["id"])
+                if found and found[1] == position:
                     yield row
+
+    def _segment(self, op, data, rows):
+        return {"op": op, "object": self.put_object(data), "bytes": len(data), "rows": rows}
+
+    def _write_rows(self, kind, rows, segment_rows, segment_bytes):
+        segments, buffer, size = [], [], 0
+        for row in rows:
+            buffer.append(row)
+            size += row_size(kind, row)
+            if len(buffer) >= segment_rows or size >= segment_bytes:
+                segments.append(self._segment("put", write_segment(kind, buffer), len(buffer)))
+                buffer, size = [], 0
+        if buffer:
+            segments.append(self._segment("put", write_segment(kind, buffer), len(buffer)))
+        return segments
+
+    def _write_stream(self, name, kind, source, previous, limits, max_delta, max_segments):
+        base = previous["segments"] if previous else []
+        with self._open_index() as index:
+            known, live = self._winners(index, base), index.table()
+
+            def changed():
+                for record in source():
+                    row = normalize(kind, record)
+                    if not live.add(row["id"], row["digest"]):
+                        raise ArchiveError(f"duplicate id in {name}: {row['id']}")
+                    before = known.get(row["id"])
+                    if before is None or before[0] != row["digest"]:
+                        yield row
+
+            segments = [*base, *self._write_rows(kind, changed(), *limits)]
+            for removed in _batches(known.missing_from(live), limits[0]):
+                segments.append(self._segment("delete", write_tombstones(removed), len(removed)))
+            count = live.count()
+            stored = sum(segment["rows"] for segment in segments)
+            if base and (stored > count * (1 + max_delta) or len(segments) > max_segments):
+                merged = self._merged(kind, segments, self._winners(index, segments))
+                segments = self._write_rows(kind, merged, *limits)
+            return {
+                "name": name,
+                "kind": kind,
+                "count": count,
+                "digest": stream_digest(live.digests()),
+                "segments": segments,
+            }
 
     def write_brain(
         self,
@@ -176,6 +199,7 @@ class Repository:
         parent=None,
         created_at=None,
         segment_rows=16384,
+        segment_bytes=64 * 1024 * 1024,
         max_delta=0.3,
         max_segments=64,
     ):
@@ -186,10 +210,9 @@ class Repository:
             base = before.get(name)
             if base and base["kind"] != kind:
                 raise ArchiveError(f"stream {name} changed kind")
+            limits = (segment_rows, segment_bytes)
             written.append(
-                self._write_stream(
-                    name, kind, rows, base, segment_rows, max_delta, max_segments
-                )
+                self._write_stream(name, kind, rows, base, limits, max_delta, max_segments)
             )
         return self._commit(
             {
@@ -202,7 +225,7 @@ class Repository:
                 "brain": brain,
                 "consistency": consistency,
                 "spaces": list(spaces),
-                "excluded": list(excluded),
+                "excluded": list(excluded() if callable(excluded) else excluded),
                 "streams": written,
             }
         )
@@ -223,16 +246,16 @@ class Repository:
             }
         )
 
-    def _stream(self, manifest, name):
-        for stream in manifest["streams"]:
-            if stream["name"] == name:
-                return stream
-        raise ArchiveError(f"unknown stream {name}")
-
     def read(self, snapshot_id, name):
-        stream = self._stream(self.manifest(snapshot_id), name)
-        for row in self._merged(stream["kind"], stream["segments"]):
-            yield to_record(stream["kind"], row)
+        for stream in self.manifest(snapshot_id)["streams"]:
+            if stream["name"] == name:
+                break
+        else:
+            raise ArchiveError(f"unknown stream {name}")
+        with self._open_index() as index:
+            winners = self._winners(index, stream["segments"])
+            for row in self._merged(stream["kind"], stream["segments"], winners):
+                yield to_record(stream["kind"], row)
 
     def verify(self, snapshot_id):
         manifest = self.manifest(snapshot_id)
@@ -242,33 +265,40 @@ class Repository:
                 "members": {m["name"]: self.verify(m["snapshot"]) for m in manifest["members"]},
             }
         spaces = {space["stream"]: space for space in manifest["spaces"]}
-        identities, endpoints, report = {}, [], {}
-        for stream in manifest["streams"]:
-            name, kind, live = stream["name"], stream["kind"], {}
-            for row in self._merged(kind, stream["segments"]):
-                if record_digest(kind, row) != row["digest"]:
-                    raise ArchiveError(f"record digest mismatch in {name}: {row['id']}")
-                if kind == "vectors" and len(row["embedding"]) != spaces[name]["dimensions"]:
-                    raise ArchiveError(f"wrong vector dimension in {name}: {row['id']}")
-                if kind == "edges":
-                    endpoints.append((row["source"], row["target"]))
-                live[row["id"]] = row["digest"]
-            if len(live) != stream["count"] or stream_digest(live) != stream["digest"]:
-                raise ArchiveError(f"stream digest mismatch: {name}")
-            identities[name] = set(live)
-            report[name] = {"count": len(live), "digest": stream["digest"]}
-        nodes = identities.get("nodes", set())
-        orphans = {
-            name: len(identities[name] - identities.get(space["owner"], set()))
-            for name, space in spaces.items()
-            if name in identities
-        }
-        return {
-            "kind": "brain",
-            "streams": report,
-            "dangling_edges": sum(a not in nodes or b not in nodes for a, b in endpoints),
-            "orphan_vectors": orphans,
-        }
+        with self._open_index() as index:
+            identities, owners, report = {}, {}, {}
+            endpoints = index.references()
+            for stream in manifest["streams"]:
+                name, kind = stream["name"], stream["kind"]
+                live = identities[name] = index.table()
+                if kind == "vectors":
+                    owners[name] = index.references()
+                winners = self._winners(index, stream["segments"])
+                for row in self._merged(kind, stream["segments"], winners):
+                    if record_digest(kind, row) != row["digest"]:
+                        raise ArchiveError(f"record digest mismatch in {name}: {row['id']}")
+                    if not live.add(row["id"], row["digest"]):
+                        raise ArchiveError(f"duplicate id in {name}: {row['id']}")
+                    if kind == "edges":
+                        endpoints.add(row["source"], row["target"])
+                    if kind == "vectors":
+                        if len(row["embedding"]) != spaces[name]["dimensions"]:
+                            raise ArchiveError(f"wrong vector dimension in {name}: {row['id']}")
+                        if row["owner"]:
+                            owners[name].add(row["owner"])
+                count = live.count()
+                if count != stream["count"] or stream_digest(live.digests()) != stream["digest"]:
+                    raise ArchiveError(f"stream digest mismatch: {name}")
+                report[name] = {"count": count, "digest": stream["digest"]}
+            return {
+                "kind": "brain",
+                "streams": report,
+                "dangling_edges": endpoints.dangling(identities.get("nodes")),
+                "orphan_vectors": {
+                    name: found.dangling(identities.get(spaces[name]["owner"]))
+                    for name, found in owners.items()
+                },
+            }
 
     def references(self, snapshot_id):
         manifest = self.manifest(snapshot_id)
@@ -302,7 +332,7 @@ class Repository:
                 with (self.root / name).open("rb") as stream:
                     archive.addfile(info, stream)
 
-    def unpack(self, source, max_bytes=2**40):
+    def unpack(self, source, max_bytes=2**40, max_member_bytes=2**29):
         total, root = 0, None
         with tarfile.open(source, "r:") as archive:
             for member in archive:
@@ -313,12 +343,11 @@ class Repository:
                         raise ArchiveError("the first archive member must be the root manifest")
                     root = Path(member.name).stem
                 total += member.size
-                if total > max_bytes:
+                if total > max_bytes or member.size > max_member_bytes:
                     raise ArchiveError("archive exceeds the size limit")
-                data = archive.extractfile(member).read()
-                if sha256_hex(data) != Path(member.name).stem:
-                    raise ArchiveError(f"corrupt archive member: {member.name}")
-                self._publish(self.root / member.name, data)
+                stream = archive.extractfile(member)
+                blocks = iter(lambda: stream.read(BLOCK), b"")
+                self._publish(self.root / member.name, blocks, Path(member.name).stem)
         if root is None:
             raise ArchiveError("empty archive")
         return root

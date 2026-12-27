@@ -2,7 +2,7 @@
 
 **An open format for the whole of an AI memory: text, graph, metadata and embeddings, in one verifiable archive.**
 
-Status: **v0.1 draft**. The reference implementation works and is tested. It is not yet connected to a production system, and the format may still change.
+Status: **v0.2 draft**. The reference implementation works and is tested. It is not yet connected to a production system, and the format may still change.
 
 ## Why
 
@@ -42,7 +42,7 @@ Data lives in immutable Parquet segments named by their SHA-256. A small JSON ma
 | Separate full exports | 27.0× |
 | Generic chunk deduplication over Parquet | 20.4× |
 | The same, with content-defined Parquet pages | 10.7× |
-| **Brain Archive** | **1.15×** |
+| **Brain Archive** | **1.16×** |
 
 | Embeddings, bit-exact | Size relative to raw float32 |
 |---|---:|
@@ -55,15 +55,16 @@ The daily change rate (1% added, 0.2% edited, 0.1% deleted) is our assumption. A
 ## Try it
 
 ```bash
-pip install -e '.[dev]'
-pytest
+pip install https://github.com/Lumen-Labs/brain-archive-format/archive/refs/tags/v0.2.0.tar.gz
 ```
+
+To run the tests, clone the repository, then `pip install -e '.[dev]'` and `pytest`.
 
 ```python
 from brain_archive import Repository
 
 nodes = [{"id": "ada", "name": "Ada", "labels": ["PERSON"], "props": {"born": 1815}}]
-vectors = [{"id": "ada", "embedding": [0.1, 0.2, 0.3], "props": {}}]
+vectors = [{"id": "v1", "owner": "ada", "embedding": [0.1, 0.2, 0.3], "props": {}}]
 
 repository = Repository("backups")
 snapshot = repository.write_brain(

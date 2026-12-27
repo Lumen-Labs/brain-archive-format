@@ -51,7 +51,7 @@ def make_brain(size=50, seed=1):
         for i in range(size)
     }
     vectors = {
-        f"n{i}": {"id": f"n{i}", "embedding": rng.normal(size=8).astype("<f4"), "props": {}}
+        f"n{i}": {"id": f"n{i}", "owner": f"n{i}", "embedding": rng.normal(size=8).astype("<f4"), "props": {}}
         for i in range(size)
     }
     return {"nodes": nodes, "edges": edges, "vectors.nodes": vectors}
@@ -149,6 +149,8 @@ def test_incremental_snapshots_match_full_exports(tmp_path):
             for key, row in rows.items():
                 identity = f"{key}-{step}"
                 brain[name][identity] = {**row, "id": identity}
+                if name == "vectors.nodes":
+                    brain[name][identity]["owner"] = identity
         parent = write(repository, brain, parent=parent, max_segments=9)
         assert_same(repository, parent, brain)
         independent = Repository(tmp_path / f"full-{step}")
@@ -237,6 +239,32 @@ def test_packed_archive_identifies_its_root(tmp_path, monkeypatch, capsys):
     (tmp_path / "broken.brain").write_bytes(b"not an archive")
     monkeypatch.setattr("sys.argv", ["brain-archive", "verify", str(tmp_path / "broken.brain")])
     assert main() == 1
+
+
+def test_vectors_without_an_owner_are_allowed_and_missing_owners_are_reported(tmp_path):
+    repository, brain = Repository(tmp_path), make_brain(4)
+    brain["vectors.nodes"]["n1"]["owner"] = ""
+    brain["vectors.nodes"]["n2"]["owner"] = "gone"
+    report = repository.verify(write(repository, brain))
+    assert report["orphan_vectors"] == {"vectors.nodes": 1}
+
+
+def test_large_segments_are_split_by_size_and_index_files_are_removed(tmp_path):
+    repository, brain = Repository(tmp_path), make_brain()
+    snapshot = write(repository, brain, segment_bytes=1000)
+    streams = {s["name"]: s for s in repository.manifest(snapshot)["streams"]}
+    assert len(streams["vectors.nodes"]["segments"]) > 1
+    assert_same(repository, snapshot, brain)
+    assert not list(tmp_path.glob(".index-*"))
+
+
+def test_unpack_enforces_size_limits(tmp_path):
+    repository = Repository(tmp_path / "source")
+    snapshot = write(repository, make_brain())
+    repository.pack(snapshot, tmp_path / "one.brain")
+    for limit in ("max_bytes", "max_member_bytes"):
+        with pytest.raises(ArchiveError, match="size limit"):
+            Repository(tmp_path / limit).unpack(tmp_path / "one.brain", **{limit: 100})
 
 
 def test_corruption_is_detected(tmp_path):

@@ -158,7 +158,7 @@ def lossy_vectors():
 
 def initial_brain(size):
     chunks = {IDS[i]: {"id": IDS[i], "text": TEXTS[i], "props": {"position": i}} for i in range(size)}
-    vectors = {IDS[i]: {"id": IDS[i], "embedding": VECTORS[i], "props": {}} for i in range(size)}
+    vectors = {IDS[i]: {"id": IDS[i], "owner": IDS[i], "embedding": VECTORS[i], "props": {}} for i in range(size)}
     return {"chunks": chunks, "vectors.chunks": vectors}
 
 
@@ -183,7 +183,7 @@ def evolve(brain, cursor, appended, modified, deleted):
 def initial_brain_row(i):
     return {
         "chunks": {"id": IDS[i], "text": TEXTS[i], "props": {"position": i}},
-        "vectors.chunks": {"id": IDS[i], "embedding": VECTORS[i], "props": {}},
+        "vectors.chunks": {"id": IDS[i], "owner": IDS[i], "embedding": VECTORS[i], "props": {}},
     }
 
 

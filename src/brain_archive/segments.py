@@ -14,10 +14,11 @@ KINDS = {
     "changes": (),
     "nodes": ("name", "labels"),
     "edges": ("type", "source", "target"),
-    "vectors": ("embedding",),
+    "vectors": ("owner", "embedding"),
 }
 RECORD_DOMAIN = b"brain-archive/record/1\x00"
 STREAM_DOMAIN = b"brain-archive/stream/1\x00"
+MAX_SEGMENT_BYTES = 2**31
 
 
 class ArchiveError(ValueError):
@@ -65,11 +66,19 @@ def record_digest(kind, row):
     return hasher.digest()
 
 
-def stream_digest(index):
+def stream_digest(digests):
     hasher = hashlib.sha256(STREAM_DOMAIN)
-    for key in sorted(index, key=lambda item: item.encode("utf-8")):
-        hasher.update(index[key])
+    for digest in digests:
+        hasher.update(digest)
     return hasher.hexdigest()
+
+
+def row_size(kind, row):
+    size = len(row["id"]) + len(row["props"])
+    for field in KINDS[kind]:
+        value = row[field]
+        size += value.nbytes if field == "embedding" else sum(map(len, value))
+    return size
 
 
 def _schema(kind):
@@ -122,17 +131,29 @@ def _write(table, has_vectors):
     return sink.getvalue().to_pybytes()
 
 
+def _open(data):
+    try:
+        file = pq.ParquetFile(pa.BufferReader(data))
+    except pa.ArrowException as error:
+        raise ArchiveError("invalid segment") from error
+    metadata = file.metadata
+    groups = (metadata.row_group(i) for i in range(metadata.num_row_groups))
+    if sum(group.total_byte_size for group in groups) > MAX_SEGMENT_BYTES:
+        raise ArchiveError("segment exceeds the size limit")
+    return file
+
+
 def read_index(data):
-    table = pq.read_table(pa.BufferReader(data), columns=["id", "digest"])
-    return dict(zip(table["id"].to_pylist(), table["digest"].to_pylist()))
+    table = _open(data).read(columns=["id", "digest"])
+    return zip(table["id"].to_pylist(), table["digest"].to_pylist())
 
 
 def read_tombstones(data):
-    return pq.read_table(pa.BufferReader(data), columns=["id"])["id"].to_pylist()
+    return _open(data).read(columns=["id"])["id"].to_pylist()
 
 
 def read_segment(kind, data):
-    table = pq.read_table(pa.BufferReader(data))
+    table = _open(data).read()
     if table.schema.names != _schema(kind).names:
         raise ArchiveError(f"segment columns do not match kind {kind}")
     for batch in table.to_batches(max_chunksize=1024):

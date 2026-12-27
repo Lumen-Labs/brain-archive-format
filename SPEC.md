@@ -1,4 +1,4 @@
-# Brain Archive Format, version 0.1 (draft)
+# Brain Archive Format, version 0.2 (draft)
 
 The key words MUST, MUST NOT, SHOULD and MAY are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174).
 
@@ -42,12 +42,12 @@ Every record has:
 | `changes` | none |
 | `nodes` | `name`, `labels` (list of string) |
 | `edges` | `type`, `source`, `target` |
-| `vectors` | `embedding` (list of float32) |
+| `vectors` | `owner`, `embedding` (list of float32) |
 
 - No column may contain null. Segments MUST contain exactly these columns, in this order.
 - `source` and `target` are ids in the stream named `nodes`.
 - `labels` is a set. It MUST be deduplicated and sorted by Unicode code point.
-- A vector record's `id` is the id of the record it represents, in the owner stream named by its space (section 6).
+- A vector record's `id` is its own id. `owner` is the id of the record it represents, in the owner stream named by its space (section 6). `owner` is the empty string when the vector represents no single record, or when the source does not say which one.
 - `embedding` MUST be finite. Writers MUST store the source's float32 values unchanged.
 - Identifiers that only mean something inside one database, such as an internal vector row number, MUST NOT be used as `id`. They SHOULD be omitted and recreated on import.
 - Values that have no kind-specific column MUST go in `props`, or be declared in `excluded`. A writer MUST NOT drop them silently.
@@ -94,8 +94,8 @@ A brain manifest contains:
 - `parent`: the snapshot it was derived from, or null. This is history only. A reader never needs the parent.
 - `brain`: name and portable settings. It MUST NOT contain credentials at any depth.
 - `streams`: for each stream, its kind, live record count, digest and ordered segments. Names are unique.
-- `spaces`: for each vector stream, exactly one entry with the owner stream, model, dimensions, metric and data type.
-- `excluded`: what was left out, and why: `derived`, `secret`, `operational`, `backend-local` or `unsupported`.
+- `spaces`: for each vector stream, exactly one entry with the owner stream (or null), model, dimensions, metric and data type.
+- `excluded`: what was left out, and why: `derived`, `secret`, `operational`, `backend-local` or `unsupported`. Each entry MAY have a `count`.
 - `consistency`: the level and the time range of the read.
 
 | Level | Promise |
@@ -121,6 +121,8 @@ A writer making an incremental snapshot:
 
 Writers SHOULD rewrite a stream into fresh segments when stored rows exceed live rows by a chosen share (the reference uses 30%) or when it has too many segments (the reference uses 64). Rewriting does not change the stream digest.
 
+Readers hold a whole segment in memory. Writers SHOULD start a new segment at about 64 MB of uncompressed data, and readers SHOULD refuse segments above a stated limit.
+
 Segments are Parquet with Zstandard compression. Embeddings SHOULD use `BYTE_STREAM_SPLIT`. Readers MUST accept any standard Parquet encoding.
 
 ## 8. Packed archives
@@ -135,12 +137,12 @@ A packed archive is an uncompressed tar file with the extension `.brain`. It con
 
 Archives are untrusted input. A reader MUST:
 
-1. reject member names outside section 2, and enforce a size limit;
+1. reject member names outside section 2, and enforce limits on total and individual size;
 2. check the SHA-256 of every file before parsing it;
 3. validate the manifest;
 4. check each record digest, stream count and stream digest, and vector dimensions.
 
-It SHOULD report edges whose endpoints are missing and vectors whose owner is missing. These are properties of the source data and are not corruption.
+It SHOULD report edges whose endpoints are missing and vectors whose non-empty `owner` is missing. These are properties of the source data and are not corruption.
 
 An importer SHOULD:
 
@@ -163,6 +165,13 @@ An object MUST NOT be removed while a retained manifest references it. Removal M
 - Hashes detect damage. They do not prove who wrote an archive. Readers that need that MUST get the snapshot id through a trusted channel, or sign it.
 - Object names reveal when two files are equal. Repositories MUST NOT be shared between customers.
 
-## 12. Known gaps in 0.1
+## 12. Known gaps in 0.2
 
-No signatures, no built-in encryption, no quantised or sparse or multi-vector embeddings, no attachments, and no standard retention policy. The reference implementation keeps the id index in memory.
+No signatures, no built-in encryption, no quantised or sparse or multi-vector embeddings, no attachments, and no standard retention policy.
+
+## 13. Changes from 0.1
+
+- Vectors gained the `owner` column, and their `id` is now their own. In 0.1 it was the owner's id, which cannot represent a vector shared by several records or two vectors for one record.
+- A space's `owner` can be null.
+- `excluded` entries can carry a count.
+- The reference implementation keeps its id index in a temporary SQLite file instead of in memory.

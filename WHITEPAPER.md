@@ -1,10 +1,10 @@
 # A complete, portable archive for AI memory
 
-Lumen Labs, draft 0.1, 27 December 2026
+Lumen Labs, draft 0.2, 27 December 2026
 
 ## Summary
 
-AI memory systems combine source text, a knowledge graph and embeddings, usually in separate databases. We describe an archive that holds all three as backend-neutral records in Parquet, with a hash for every record and with incremental snapshots. On 12,000 real texts with real embeddings, 30 daily snapshots used 1.15 times the space of one full export. Generic chunk deduplication used 10.7 to 20.4 times.
+AI memory systems combine source text, a knowledge graph and embeddings, usually in separate databases. We describe an archive that holds all three as backend-neutral records in Parquet, with a hash for every record and with incremental snapshots. On 12,000 real texts with real embeddings, 30 daily snapshots used 1.16 times the space of one full export. Generic chunk deduplication used 10.7 to 20.4 times.
 
 The building blocks are not new, and we do not claim they are. The contribution is the combination: one archive that is complete, engine-neutral, exact, incremental and restorable per brain. We found no existing memory format that documents all five. Our search was not exhaustive.
 
@@ -39,7 +39,7 @@ A backup is read in full, so random access matters little. Long-term readability
 
 Embeddings compress poorly without loss. Recent work reports about 1.2 times for the best lossless methods [4], and its better result accepts a small error. We measured 0.86 times raw size, a 14% saving.
 
-Loss would save much more. In our test, float16 changed the ten nearest neighbours of 5 queries in 1,000, and simple int8 changed 142. That may suit a sharing copy. A backup should return what was stored, so 0.1 allows only float32.
+Loss would save much more. In our test, float16 changed the ten nearest neighbours of 5 queries in 1,000, and simple int8 changed 142. That may suit a sharing copy. A backup should return what was stored, so 0.2 allows only float32.
 
 ### Changes by record, not by byte
 
@@ -76,7 +76,7 @@ Data: 12,000 deduplicated turns from the BEAM dataset (26.4 MB of text), embedde
 | Full exports | 955 MB | 27.0 |
 | FastCDC chunks over Parquet | 722 MB | 20.4 |
 | FastCDC chunks over content-defined Parquet | 379 MB | 10.7 |
-| **Brain Archive** | **41 MB** | **1.15** |
+| **Brain Archive** | **41 MB** | **1.16** |
 
 **What this supports.** On this data and at this change rate, record-level changes store far less than file-level deduplication, with no loss.
 

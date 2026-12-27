@@ -5,7 +5,7 @@
   "required": ["format", "version", "kind", "created_at", "source"],
   "properties": {
     "format": { "const": "brain-archive" },
-    "version": { "const": "0.1" },
+    "version": { "const": "0.2" },
     "kind": { "enum": ["brain", "set"] },
     "created_at": { "type": "string", "minLength": 10 },
     "source": {
@@ -54,7 +54,8 @@
             "required": ["name", "reason"],
             "properties": {
               "name": { "type": "string" },
-              "reason": { "enum": ["derived", "secret", "operational", "backend-local", "unsupported"] }
+              "reason": { "enum": ["derived", "secret", "operational", "backend-local", "unsupported"] },
+              "count": { "type": "integer", "minimum": 0 }
             }
           }
         },
@@ -88,7 +89,7 @@
       "required": ["stream", "owner", "model", "dimensions", "metric", "dtype"],
       "properties": {
         "stream": { "type": "string" },
-        "owner": { "type": "string" },
+        "owner": { "type": ["string", "null"] },
         "model": { "type": "string", "minLength": 1 },
         "provider": { "type": "string" },
         "dimensions": { "type": "integer", "minimum": 1 },
