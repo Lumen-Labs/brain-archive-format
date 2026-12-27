@@ -1,0 +1,119 @@
+{
+  "environment": {
+    "machine": "arm64",
+    "system": "Darwin",
+    "python": "3.12.4",
+    "pyarrow": "27.0.0",
+    "numpy": "2.5.5"
+  },
+  "data": {
+    "texts": "Mohammadta/BEAM 1M split, deduplicated turns",
+    "model": "BAAI/bge-base-en-v1.5",
+    "rows": 12000,
+    "dimensions": 768,
+    "raw_vector_bytes": 36864000,
+    "raw_text_bytes": 26354122
+  },
+  "vector_encodings": {
+    "json_lines": {
+      "bytes": 114163506,
+      "ratio_to_raw": 3.0969,
+      "encode_seconds": 0.2336,
+      "decode_seconds": 0.4748,
+      "bit_exact": true
+    },
+    "json_lines_zstd": {
+      "bytes": 45955069,
+      "ratio_to_raw": 1.2466,
+      "encode_seconds": 0.8131,
+      "decode_seconds": 0.5617,
+      "bit_exact": true
+    },
+    "raw_float32": {
+      "bytes": 36864000,
+      "ratio_to_raw": 1.0,
+      "encode_seconds": 0.0007,
+      "decode_seconds": 0.0,
+      "bit_exact": true
+    },
+    "raw_float32_zstd": {
+      "bytes": 34135190,
+      "ratio_to_raw": 0.926,
+      "encode_seconds": 0.0485,
+      "decode_seconds": 0.0288,
+      "bit_exact": true
+    },
+    "parquet_fixed_zstd": {
+      "bytes": 34135104,
+      "ratio_to_raw": 0.926,
+      "encode_seconds": 0.0845,
+      "decode_seconds": 0.0322,
+      "bit_exact": true
+    },
+    "parquet_fixed_split_zstd": {
+      "bytes": 31845495,
+      "ratio_to_raw": 0.8639,
+      "encode_seconds": 0.1321,
+      "decode_seconds": 0.0954,
+      "bit_exact": true
+    },
+    "parquet_list_zstd": {
+      "bytes": 34198242,
+      "ratio_to_raw": 0.9277,
+      "encode_seconds": 0.0936,
+      "decode_seconds": 0.0502,
+      "bit_exact": true
+    },
+    "parquet_list_split_zstd": {
+      "bytes": 31541837,
+      "ratio_to_raw": 0.8556,
+      "encode_seconds": 0.102,
+      "decode_seconds": 0.0281,
+      "bit_exact": true
+    }
+  },
+  "lossy_vectors": {
+    "float16": {
+      "zstd_ratio_to_raw": 0.4584,
+      "top10_overlap_mean": 0.9995,
+      "queries_with_changed_top10_set": 5,
+      "queries": 1000
+    },
+    "int8_global_scale": {
+      "zstd_ratio_to_raw": 0.1857,
+      "top10_overlap_mean": 0.9856,
+      "queries_with_changed_top10_set": 142,
+      "queries": 1000
+    }
+  },
+  "incremental": {
+    "initial_records": 9000,
+    "final_records": 11349,
+    "daily_change": {
+      "appended": 90,
+      "modified": 18,
+      "deleted": 9
+    },
+    "snapshots_retained": 30,
+    "one_full_export_bytes": 35348579,
+    "stored_bytes": {
+      "independent_full_exports": 955286328,
+      "chunk_store_over_plain_parquet": 722174388,
+      "chunk_store_over_cdc_parquet": 378986140,
+      "brain_archive_delta_segments": 40693054
+    },
+    "relative_to_one_full_export": {
+      "independent_full_exports": 27.025,
+      "chunk_store_over_plain_parquet": 20.43,
+      "chunk_store_over_cdc_parquet": 10.721,
+      "brain_archive_delta_segments": 1.151
+    },
+    "latest_snapshot_closure_bytes": 40485901,
+    "segments_in_latest_snapshot": {
+      "chunks": 59,
+      "vectors.chunks": 59
+    },
+    "snapshot_seconds_median": 0.378,
+    "verify_latest_seconds": 0.502
+  }
+}
